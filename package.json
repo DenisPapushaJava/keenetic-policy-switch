@@ -1,0 +1,19 @@
+{
+  "name": "keenetic-policy-witch",
+  "version": "1.0.0",
+  "description": "Keenetic policy switcher application",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.1",
+    "vite": "^5.0.0"
+  }
+}
