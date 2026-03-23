@@ -18,6 +18,8 @@
   --input-bg: #1a1a2e;
   --shadow: rgba(0, 0, 0, 0.3);
   --modal-overlay: rgba(0, 0, 0, 0.7);
+  --titlebar-bg: #1a1a2e;
+  --titlebar-hover: #2a2a3e;
 }
 
 :root[data-theme="light"] {
@@ -34,6 +36,8 @@
   --input-bg: #f8f9fa;
   --shadow: rgba(0, 0, 0, 0.1);
   --modal-overlay: rgba(0, 0, 0, 0.5);
+  --titlebar-bg: #f8f9fa;
+  --titlebar-hover: #e9ecef;
 }
 
 body {
@@ -43,9 +47,80 @@ body {
   min-height: 100vh;
 }
 
+/* Custom Titlebar */
+.custom-titlebar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 40px;
+  padding: 0 12px;
+  background: var(--titlebar-bg);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.titlebar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: default;
+  -webkit-app-region: drag;
+}
+
+.titlebar-controls {
+  display: flex;
+  gap: 0;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-btn {
+  width: 46px;
+  height: 40px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.2s;
+  border-radius: 0;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0;
+}
+
+.titlebar-btn:first-child {
+  border-top-left-radius: 0;
+}
+
+.titlebar-btn:last-child {
+  border-top-right-radius: 0;
+}
+
+.titlebar-btn:hover {
+  background: var(--titlebar-hover);
+}
+
+.titlebar-btn:active {
+  background: var(--bg-card);
+}
+
+.titlebar-close:hover {
+  background: #e81123;
+  color: white;
+}
+
 .container {
   padding: 16px;
   padding-bottom: 70px;
+  padding-top: 8px;
   max-width: 560px;
   margin: 0 auto;
 }
@@ -494,4 +569,51 @@ body {
 .test-result.error {
   background: rgba(244, 67, 54, 0.2);
   color: #f44336;
+}
+
+/* Policy Chips */
+.policy-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.policy-chip {
+  padding: 10px 16px;
+  border: 2px solid var(--border);
+  border-radius: 20px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 500;
+  transition: all 0.2s;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 120px;
+  text-align: left;
+}
+
+.policy-chip:hover {
+  border-color: var(--accent);
+  background: rgba(233, 69, 96, 0.1);
+  transform: translateY(-2px);
+}
+
+.policy-chip.selected {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: white;
+}
+
+.policy-chip .policy-desc {
+  font-size: 0.75rem;
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.policy-chip.selected .policy-desc {
+  opacity: 0.9;
 }

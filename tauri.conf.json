@@ -15,11 +15,14 @@
       {
         "title": "Keenetic Policy Witch",
         "width": 600,
-        "height": 600,
-        "resizable": false,
+        "height": 700,
+        "resizable": true,
         "fullscreen": false,
         "center": true,
-        "visible": false
+        "visible": false,
+        "decorations": false,
+        "transparent": false,
+        "devtools": true
       }
     ]
   },

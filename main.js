@@ -1,19 +1,39 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 // === Состояние ===
 let appData = { routers: [], devices: [], policies: [] };
 let editingRouterId = null;
 let editingDeviceId = null;
+let loadPoliciesTimeout = null;
 
-// === Инициализация ===
+// === Управление окном и инициализация ===
 document.addEventListener("DOMContentLoaded", async () => {
-  // Применяем сохранённую тему
+  const appWindow = getCurrentWindow();
+
+  // Перетаскивание окна
+  const dragRegion = document.getElementById("titlebar-drag-region");
+  if (dragRegion) {
+    dragRegion.addEventListener("mousedown", async (e) => {
+      if (e.button === 0) {
+        await appWindow.startDragging();
+      }
+    });
+  }
+
+  // Кнопки управления окном
+  const minimizeBtn = document.getElementById("titlebar-minimize");
+  const closeBtn = document.getElementById("titlebar-close");
+
+  if (minimizeBtn) {
+    minimizeBtn.addEventListener("click", () => appWindow.minimize());
+  }
+
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => appWindow.close());
+  }
+
   applySavedTheme();
-  
-  // Показываем индикатор загрузки
-  const containers = document.querySelectorAll(".list");
-  containers.forEach(c => c.innerHTML = '<div class="empty-state"><p>Загрузка...</p></div>');
-  
   await loadData();
   setupEventListeners();
   renderAll();
@@ -235,36 +255,58 @@ function selectDevice(mac) {
   renderDeviceGrid();
 }
 
-// === Переключение политики ===
-
-// Debounce для предотвращения частых запросов
-let loadPoliciesTimeout = null;
+// === Переключение политик ===
 async function loadPoliciesForRouter(routerId) {
-  const policySelect = document.getElementById("switch-policy-select");
-  policySelect.innerHTML = "<option>Загрузка...</option>";
+  const chipsContainer = document.getElementById("switch-policy-chips");
+  chipsContainer.innerHTML = '<div class="empty-state"><p>Загрузка...</p></div>';
 
-  // Отменяем предыдущий запрос если был
   if (loadPoliciesTimeout) {
     clearTimeout(loadPoliciesTimeout);
   }
 
-  // Debounce 150ms
   loadPoliciesTimeout = setTimeout(async () => {
     try {
       const policies = await invoke("fetch_policies", { routerId });
       appData.policies = policies;
-
-      if (policies.length === 0) {
-        policySelect.innerHTML = "<option value=\"\">Политики не найдены</option>";
-      } else {
-        policySelect.innerHTML = policies
-          .map((p) => `<option value="${p.name}">${p.name} - ${p.description}</option>`)
-          .join("");
-      }
+      renderPolicyChips();
     } catch (e) {
-      policySelect.innerHTML = `<option value="">Ошибка: ${e}</option>`;
+      chipsContainer.innerHTML = `<div class="empty-state"><p>Ошибка: ${e}</p></div>`;
     }
   }, 150);
+}
+
+function renderPolicyChips() {
+  const container = document.getElementById("switch-policy-chips");
+  const selectedPolicy = container.dataset.selectedPolicy || '';
+
+  if (appData.policies.length === 0) {
+    container.innerHTML = '<div class="empty-state"><p>Политики не найдены</p></div>';
+    container.dataset.selectedPolicy = '';
+    return;
+  }
+
+  container.innerHTML = appData.policies
+    .map((policy) => {
+      const isSelected = policy.name === selectedPolicy;
+      
+      return `
+        <button 
+          class="policy-chip ${isSelected ? 'selected' : ''}" 
+          data-name="${policy.name}"
+          onclick="selectPolicy('${policy.name}')"
+        >
+          ${escapeHtml(policy.name)}
+          ${policy.description ? `<span class="policy-desc">${escapeHtml(policy.description)}</span>` : ''}
+        </button>
+      `;
+    })
+    .join("");
+}
+
+function selectPolicy(policyName) {
+  const container = document.getElementById("switch-policy-chips");
+  container.dataset.selectedPolicy = policyName;
+  renderPolicyChips();
 }
 
 // === Роутеры ===
@@ -280,20 +322,13 @@ async function openRouterModal(routerId = null) {
     document.getElementById("router-name").value = router.name;
     document.getElementById("router-ip").value = router.ip;
     document.getElementById("router-login").value = router.login;
-    
-    // Загружаем расшифрованный пароль
+
     try {
       const password = await invoke("get_router_password", { routerId });
       document.getElementById("router-password").value = password;
     } catch (e) {
-      // Ошибка расшифровки - ключ не совпадает
       console.warn("Не удалось загрузить пароль:", e);
       document.getElementById("router-password").value = "";
-      
-      // Показываем предупреждение
-      setTimeout(() => {
-        alert("Не удалось расшифровать пароль. Введите новый пароль для роутера.");
-      }, 100);
     }
   } else {
     title.textContent = "Добавить роутер";
@@ -322,15 +357,19 @@ async function saveRouter() {
     return;
   }
 
+  const router = {
+    id: editingRouterId || Date.now().toString(),
+    name,
+    ip,
+    login,
+    password,
+  };
+
   try {
     if (editingRouterId) {
-      await invoke("update_router", {
-        router: { id: editingRouterId, name, ip, login, password },
-      });
+      await invoke("update_router", { router });
     } else {
-      await invoke("add_router", {
-        router: { id: Date.now().toString(), name, ip, login, password },
-      });
+      await invoke("add_router", { router });
     }
 
     await loadData();
@@ -408,19 +447,27 @@ async function saveDevice() {
     return;
   }
 
-  if (editingDeviceId) {
-    await invoke("update_device", {
-      device: { id: editingDeviceId, name, category, mac, router_id },
-    });
-  } else {
-    await invoke("add_device", {
-      device: { id: Date.now().toString(), name, category, mac, router_id },
-    });
-  }
+  const device = {
+    id: editingDeviceId || Date.now().toString(),
+    name,
+    category,
+    mac,
+    router_id,
+  };
 
-  await loadData();
-  renderAll();
-  closeDeviceModal();
+  try {
+    if (editingDeviceId) {
+      await invoke("update_device", { device });
+    } else {
+      await invoke("add_device", { device });
+    }
+
+    await loadData();
+    renderAll();
+    closeDeviceModal();
+  } catch (e) {
+    alert(`Ошибка: ${e}`);
+  }
 }
 
 async function deleteDevice(id) {
@@ -439,11 +486,10 @@ async function switchPolicy() {
   const routerId = document.getElementById("switch-router-select").value;
   const grid = document.getElementById("switch-device-grid");
   const deviceMac = grid.dataset.selectedMac || '';
-  const policyName = document.getElementById("switch-policy-select").value;
+  const chipsContainer = document.getElementById("switch-policy-chips");
+  const policyName = chipsContainer.dataset.selectedPolicy || '';
   const resultDiv = document.getElementById("switch-result");
 
-  console.log("switchPolicy:", { routerId, deviceMac, policyName });
-  
   if (!routerId) {
     alert("Выберите роутер");
     return;
@@ -452,7 +498,7 @@ async function switchPolicy() {
     alert("Выберите устройство (кликните по карточке)");
     return;
   }
-  if (!policyName || policyName === "") {
+  if (!policyName) {
     alert("Выберите политику");
     return;
   }
@@ -548,6 +594,7 @@ window.deleteDevice = deleteDevice;
 window.toggleAccordion = toggleAccordion;
 window.toggleTheme = toggleTheme;
 window.selectDevice = selectDevice;
+window.selectPolicy = selectPolicy;
 
 // Аккордеоны
 function toggleAccordion(accordionId) {
