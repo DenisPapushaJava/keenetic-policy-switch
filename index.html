@@ -9,6 +9,17 @@
   </head>
   <body>
     <div class="container">
+      <!-- Кастомный заголовок окна -->
+      <div class="custom-titlebar">
+        <div class="titlebar-title" id="titlebar-drag-region">
+          <span>Keenetic Policy Witch</span>
+        </div>
+        <div class="titlebar-controls">
+          <button class="titlebar-btn" id="titlebar-minimize" title="Свернуть">−</button>
+          <button class="titlebar-btn titlebar-close" id="titlebar-close" title="Закрыть">✕</button>
+        </div>
+      </div>
+
       <!-- Переключатель темы -->
       <div class="theme-toggle">
         <div class="theme-switch" id="theme-switch" onclick="toggleTheme()">
@@ -32,7 +43,7 @@
         </div>
         <div class="form-group">
           <label>Политика:</label>
-          <select id="switch-policy-select"></select>
+          <div class="policy-chips" id="switch-policy-chips"></div>
         </div>
         <button class="btn btn-primary btn-full" id="switch-btn">Переключить</button>
         <div class="result" id="switch-result"></div>
