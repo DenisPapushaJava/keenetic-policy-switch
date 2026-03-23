@@ -1,3 +1,9 @@
+use aes_gcm::{
+    aead::{Aead, KeyInit, OsRng},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::io::Read;
@@ -18,13 +24,14 @@ pub struct Router {
     pub name: String,
     pub ip: String,
     pub login: String,
-    pub password: String,
+    pub password: String, // Зашифрованный пароль в base64
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub category: Option<String>,
     pub mac: String,
     pub router_id: String,
 }
@@ -47,22 +54,76 @@ pub struct AppData {
 struct AppState {
     data: Mutex<AppData>,
     config_path: PathBuf,
+    encryption_key: Mutex<Option<[u8; 32]>>,
+}
+
+// === Шифрование ===
+
+/// Генерация ключа шифрования из аппаратного RNG
+fn generate_encryption_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    key
+}
+
+/// Шифрование пароля
+fn encrypt_password(key: &[u8; 32], password: &str) -> Result<String, String> {
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| format!("Ошибка инициализации шифра: {}", e))?;
+
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(nonce, password.as_bytes())
+        .map_err(|e| format!("Ошибка шифрования: {}", e))?;
+
+    // Формируем: nonce (12 байт) + ciphertext
+    let mut result = nonce_bytes.to_vec();
+    result.extend_from_slice(&ciphertext);
+
+    Ok(STANDARD.encode(&result))
+}
+
+/// Расшифровка пароля
+fn decrypt_password(key: &[u8; 32], encrypted: &str) -> Result<String, String> {
+    let data = STANDARD.decode(encrypted)
+        .map_err(|e| format!("Ошибка декодирования base64: {}", e))?;
+
+    if data.len() < 13 {
+        return Err("Некорректные данные".to_string());
+    }
+
+    let nonce_bytes = &data[..12];
+    let ciphertext = &data[12..];
+
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| format!("Ошибка инициализации шифра: {}", e))?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+
+    let plaintext = cipher
+        .decrypt(nonce, ciphertext)
+        .map_err(|_| "Ошибка расшифровки пароля. Возможно, пароль был изменён или повреждён.".to_string())?;
+
+    String::from_utf8(plaintext)
+        .map_err(|_| "Ошибка декодирования UTF-8".to_string())
 }
 
 // === SSH функции ===
 
-fn connect_ssh(router: &Router) -> Result<Session, String> {
+fn connect_ssh(router: &Router, password: &str) -> Result<Session, String> {
     let tcp = TcpStream::connect(format!("{}:22", router.ip))
         .map_err(|e| format!("Не удалось подключиться к {}: {}", router.ip, e))?;
-    
+
     let mut session = Session::new().map_err(|e| format!("Ошибка SSH сессии: {}", e))?;
     session.set_tcp_stream(tcp);
     session.handshake().map_err(|e| format!("Ошибка handshake: {}", e))?;
-    
+
     session
-        .userauth_password(&router.login, &router.password)
+        .userauth_password(&router.login, password)
         .map_err(|e| format!("Ошибка авторизации: {}", e))?;
-    
+
     Ok(session)
 }
 
@@ -85,7 +146,6 @@ fn get_policies_from_output(output: &str) -> Vec<Policy> {
 
     for line in output.lines() {
         if line.contains("policy, name =") {
-            // Парсим: policy, name = Policy0, description = amnezia:
             let parts: Vec<&str> = line.split(',').collect();
             if parts.len() >= 2 {
                 let name = parts[1]
@@ -146,7 +206,25 @@ fn save_data_inner(state: &AppState, data: AppData) -> Result<(), String> {
 #[tauri::command]
 fn add_router(router: Router, state: State<AppState>) -> Result<(), String> {
     let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    data.routers.push(router);
+    
+    // Получаем ключ шифрования
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    
+    // Шифруем пароль
+    let encrypted_password = encrypt_password(&key, &router.password)?;
+    
+    // Создаём копию роутера с зашифрованным паролем
+    let router_encrypted = Router {
+        id: router.id.clone(),
+        name: router.name.clone(),
+        ip: router.ip.clone(),
+        login: router.login.clone(),
+        password: encrypted_password,
+    };
+    
+    data.routers.push(router_encrypted);
     let data_clone = data.clone();
     drop(data);
 
@@ -158,8 +236,23 @@ fn add_router(router: Router, state: State<AppState>) -> Result<(), String> {
 #[tauri::command]
 fn update_router(router: Router, state: State<AppState>) -> Result<(), String> {
     let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    
+    // Получаем ключ шифрования
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    
     if let Some(pos) = data.routers.iter().position(|r| r.id == router.id) {
-        data.routers[pos] = router;
+        // Шифруем новый пароль
+        let encrypted_password = encrypt_password(&key, &router.password)?;
+        
+        data.routers[pos] = Router {
+            id: router.id.clone(),
+            name: router.name.clone(),
+            ip: router.ip.clone(),
+            login: router.login.clone(),
+            password: encrypted_password,
+        };
     }
     let data_clone = data.clone();
     drop(data);
@@ -220,6 +313,11 @@ fn delete_device(device_id: String, state: State<AppState>) -> Result<(), String
     Ok(())
 }
 
+/// Расшифровать пароль роутера
+fn get_router_password_decrypted(router: &Router, key: &[u8; 32]) -> Result<String, String> {
+    decrypt_password(key, &router.password)
+}
+
 #[tauri::command]
 fn test_connection(router_id: String, state: State<AppState>) -> Result<String, String> {
     let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
@@ -229,9 +327,14 @@ fn test_connection(router_id: String, state: State<AppState>) -> Result<String, 
         .find(|r| r.id == router_id)
         .ok_or("Роутер не найден")?
         .clone();
+    
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
     drop(data);
 
-    let session = connect_ssh(&router)?;
+    let password = get_router_password_decrypted(&router, &key)?;
+    let session = connect_ssh(&router, &password)?;
     let output = execute_command(&session, "show ip policy")?;
 
     Ok(output)
@@ -246,9 +349,14 @@ fn fetch_policies(router_id: String, state: State<AppState>) -> Result<Vec<Polic
         .find(|r| r.id == router_id)
         .ok_or("Роутер не найден")?
         .clone();
+    
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
     drop(data);
 
-    let session = connect_ssh(&router)?;
+    let password = get_router_password_decrypted(&router, &key)?;
+    let session = connect_ssh(&router, &password)?;
     let output = execute_command(&session, "show ip policy")?;
 
     Ok(get_policies_from_output(&output))
@@ -268,13 +376,57 @@ fn switch_policy(
         .find(|r| r.id == router_id)
         .ok_or("Роутер не найден")?
         .clone();
+    
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
     drop(data);
 
-    let session = connect_ssh(&router)?;
+    let password = get_router_password_decrypted(&router, &key)?;
+    let session = connect_ssh(&router, &password)?;
     let command = format!("ip hotspot host {} policy {}", device_mac, policy_name);
     let output = execute_command(&session, &command)?;
 
     Ok(output)
+}
+
+/// Получить пароль для роутера (для редактирования)
+#[tauri::command]
+fn get_router_password(router_id: String, state: State<AppState>) -> Result<String, String> {
+    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    let router = data
+        .routers
+        .iter()
+        .find(|r| r.id == router_id)
+        .ok_or("Роутер не найден")?
+        .clone();
+    
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    drop(data);
+
+    get_router_password_decrypted(&router, &key)
+}
+
+/// Обновить пароль роутера (если расшифровка не удалась)
+#[tauri::command]
+fn update_router_password(router_id: String, password: String, state: State<AppState>) -> Result<(), String> {
+    let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    
+    if let Some(pos) = data.routers.iter().position(|r| r.id == router_id) {
+        let encrypted_password = encrypt_password(&key, &password)?;
+        data.routers[pos].password = encrypted_password;
+    }
+    let data_clone = data.clone();
+    drop(data);
+
+    save_data_inner(&state, data_clone)?;
+    Ok(())
 }
 
 // === Инициализация ===
@@ -286,36 +438,99 @@ fn get_config_file_path() -> PathBuf {
         .join("config.json")
 }
 
-fn load_or_create_data(config_path: &PathBuf) -> AppData {
-    if let Ok(json) = fs::read_to_string(config_path) {
+fn get_key_file_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("keenetic-policy-witch")
+        .join("key.bin")
+}
+
+/// Загружает или создаёт ключ шифрования
+fn load_or_create_encryption_key() -> [u8; 32] {
+    let key_path = get_key_file_path();
+    
+    if let Ok(data) = fs::read(&key_path) {
+        if data.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&data);
+            return key;
+        }
+    }
+    
+    // Генерируем новый ключ
+    let key = generate_encryption_key();
+    
+    // Сохраняем ключ
+    if let Some(parent) = key_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&key_path, &key);
+    
+    key
+}
+
+fn migrate_old_passwords(data: &mut AppData, key: &[u8; 32]) -> bool {
+    let mut migrated = false;
+    
+    for router in &mut data.routers {
+        // Если пароль не зашифрован (не base64 или короткий), шифруем его
+        if !router.password.is_empty() {
+            // Проверяем, не зашифрован ли уже пароль (base64 строка с нужной длиной)
+            let decoded = STANDARD.decode(&router.password);
+            if decoded.is_err() || decoded.unwrap().len() < 25 {
+                // Пароль не зашифрован, шифруем
+                if let Ok(encrypted) = encrypt_password(key, &router.password) {
+                    router.password = encrypted;
+                    migrated = true;
+                }
+            }
+        }
+    }
+    
+    migrated
+}
+
+fn load_or_create_data(config_path: &PathBuf, key: &[u8; 32]) -> AppData {
+    let mut data = if let Ok(json) = fs::read_to_string(config_path) {
         serde_json::from_str(&json).unwrap_or_default()
     } else {
-        // Создаём директорию если нужно
+        AppData::default()
+    };
+    
+    // Миграция старых паролей
+    if migrate_old_passwords(&mut data, key) {
+        // Сохраняем обновлённые данные
         if let Some(parent) = config_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        AppData::default()
+        let json = serde_json::to_string_pretty(&data).unwrap_or_default();
+        let _ = fs::write(config_path, json);
     }
+    
+    data
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = get_config_file_path();
-    let data = load_or_create_data(&config_path);
     
+    // Загружаем или создаём ключ шифрования
+    let encryption_key = load_or_create_encryption_key();
+    let data = load_or_create_data(&config_path, &encryption_key);
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(AppState {
             data: Mutex::new(data),
             config_path,
+            encryption_key: Mutex::new(Some(encryption_key)),
         })
         .setup(|app| {
-            // Создаём трей-иконку с контекстным меню
             let icon = app.default_window_icon().unwrap().clone();
 
             let quit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
             let show = MenuItem::with_id(app, "show", "Показать", true, None::<&str>)?;
-            
+
             let menu = Menu::with_items(app, &[&show, &quit])?;
 
             let _tray = TrayIconBuilder::new()
@@ -347,7 +562,6 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Показываем окно при запуске
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -368,6 +582,8 @@ pub fn run() {
             test_connection,
             fetch_policies,
             switch_policy,
+            get_router_password,
+            update_router_password,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

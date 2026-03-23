@@ -72,7 +72,7 @@ function renderAll() {
   renderRouters();
   renderDevices();
   renderRouterSelects();
-  renderDeviceSelect();
+  renderDeviceGrid();
 }
 
 function renderRouters() {
@@ -95,6 +95,7 @@ function renderRouters() {
         <div class="card-info">
           <div class="card-title">${escapeHtml(router.name)}</div>
           <div class="card-subtitle">${escapeHtml(router.ip)}</div>
+          <div class="test-result" id="test-result-${router.id}"></div>
         </div>
         <div class="card-actions">
           <button class="btn btn-small test-btn" onclick="testConnection('${router.id}')">Тест</button>
@@ -155,15 +156,83 @@ function renderRouterSelects() {
   }
 }
 
-function renderDeviceSelect() {
-  const options = appData.devices
-    .map((d) => {
-      const router = appData.routers.find((r) => r.id === d.router_id);
-      return `<option value="${d.mac}">${escapeHtml(d.name)} - ${d.mac} ${router ? `(${router.name})` : ""}</option>`;
+// Иконки для категорий устройств
+const DEVICE_ICONS = {
+  phone: '📱',
+  desktop: '🖥️',
+  laptop: '💻',
+  tablet: '📟'
+};
+
+// Определение иконки устройства по категории или названию
+function getDeviceIcon(device) {
+  // Если есть категория, используем её
+  if (device.category && DEVICE_ICONS[device.category]) {
+    return DEVICE_ICONS[device.category];
+  }
+  
+  // Фоллбэк: определение по названию
+  const name = device.name.toLowerCase();
+  
+  if (name.includes('телефон') || name.includes('phone') || name.includes('mobile') || name.includes('smartphone') || name.includes('android') || name.includes('iphone')) {
+    return '📱';
+  } else if (name.includes('ноут') || name.includes('laptop') || name.includes('macbook')) {
+    return '💻';
+  } else if (name.includes('планшет') || name.includes('tablet') || name.includes('ipad')) {
+    return '📟';
+  } else if (name.includes('тв') || name.includes('tv') || name.includes('телевизор') || name.includes('smart tv')) {
+    return '📺';
+  } else if (name.includes('консоль') || name.includes('playstation') || name.includes('xbox') || name.includes('nintendo') || name.includes('ps4') || name.includes('ps5')) {
+    return '🎮';
+  } else if (name.includes('принтер') || name.includes('printer')) {
+    return '🖨️';
+  } else if (name.includes('камера') || name.includes('camera') || name.includes('веб-камера')) {
+    return '📷';
+  } else if (name.includes('часы') || name.includes('watch') || name.includes('apple watch')) {
+    return '⌚';
+  } else if (name.includes('наушник') || name.includes('headphone') || name.includes('airpods')) {
+    return '🎧';
+  } else if (name.includes('роутер') || name.includes('router') || name.includes('access point')) {
+    return '📡';
+  } else if (name.includes('умн') || name.includes('smart') || name.includes('home') || name.includes('alexa') || name.includes('google home')) {
+    return '🏠';
+  }
+  
+  return '🔧'; // Устройство по умолчанию
+}
+
+function renderDeviceGrid() {
+  const grid = document.getElementById("switch-device-grid");
+  const selectedMac = grid.dataset.selectedMac || '';
+
+  if (appData.devices.length === 0) {
+    grid.innerHTML = '<div class="empty-state"><p>Нет добавленных устройств</p><button class="btn btn-primary" onclick="openDeviceModal()">Добавить устройство</button></div>';
+    grid.dataset.selectedMac = '';
+    return;
+  }
+
+  grid.innerHTML = appData.devices
+    .map((device) => {
+      const router = appData.routers.find((r) => r.id === device.router_id);
+      const icon = getDeviceIcon(device);
+      const isSelected = device.mac === selectedMac;
+      
+      return `
+        <div class="device-card ${isSelected ? 'selected' : ''}" data-mac="${device.mac}" onclick="selectDevice('${device.mac}')">
+          <div class="device-icon">${icon}</div>
+          <div class="device-name">${escapeHtml(device.name)}</div>
+          <div class="device-mac">${device.mac}</div>
+          ${router ? `<div class="device-router">${escapeHtml(router.name)}</div>` : ''}
+        </div>
+      `;
     })
     .join("");
-  
-  document.getElementById("switch-device-select").innerHTML = options || '<option value="">Нет устройств</option>';
+}
+
+function selectDevice(mac) {
+  const grid = document.getElementById("switch-device-grid");
+  grid.dataset.selectedMac = mac;
+  renderDeviceGrid();
 }
 
 // === Переключение политики ===
@@ -199,19 +268,33 @@ async function loadPoliciesForRouter(routerId) {
 }
 
 // === Роутеры ===
-function openRouterModal(routerId = null) {
+async function openRouterModal(routerId = null) {
   const modal = document.getElementById("router-modal");
   const title = document.getElementById("router-modal-title");
-  
+
   editingRouterId = routerId;
-  
+
   if (routerId) {
     const router = appData.routers.find((r) => r.id === routerId);
     title.textContent = "Редактировать роутер";
     document.getElementById("router-name").value = router.name;
     document.getElementById("router-ip").value = router.ip;
     document.getElementById("router-login").value = router.login;
-    document.getElementById("router-password").value = router.password;
+    
+    // Загружаем расшифрованный пароль
+    try {
+      const password = await invoke("get_router_password", { routerId });
+      document.getElementById("router-password").value = password;
+    } catch (e) {
+      // Ошибка расшифровки - ключ не совпадает
+      console.warn("Не удалось загрузить пароль:", e);
+      document.getElementById("router-password").value = "";
+      
+      // Показываем предупреждение
+      setTimeout(() => {
+        alert("Не удалось расшифровать пароль. Введите новый пароль для роутера.");
+      }, 100);
+    }
   } else {
     title.textContent = "Добавить роутер";
     document.getElementById("router-name").value = "";
@@ -219,7 +302,7 @@ function openRouterModal(routerId = null) {
     document.getElementById("router-login").value = "";
     document.getElementById("router-password").value = "";
   }
-  
+
   modal.classList.add("active");
 }
 
@@ -233,25 +316,29 @@ async function saveRouter() {
   const ip = document.getElementById("router-ip").value.trim();
   const login = document.getElementById("router-login").value.trim();
   const password = document.getElementById("router-password").value;
-  
+
   if (!name || !ip || !login || !password) {
     alert("Заполните все поля");
     return;
   }
-  
-  if (editingRouterId) {
-    await invoke("update_router", {
-      router: { id: editingRouterId, name, ip, login, password },
-    });
-  } else {
-    await invoke("add_router", {
-      router: { id: Date.now().toString(), name, ip, login, password },
-    });
+
+  try {
+    if (editingRouterId) {
+      await invoke("update_router", {
+        router: { id: editingRouterId, name, ip, login, password },
+      });
+    } else {
+      await invoke("add_router", {
+        router: { id: Date.now().toString(), name, ip, login, password },
+      });
+    }
+
+    await loadData();
+    renderAll();
+    closeRouterModal();
+  } catch (e) {
+    alert(`Ошибка: ${e}`);
   }
-  
-  await loadData();
-  renderAll();
-  closeRouterModal();
 }
 
 async function deleteRouter(id) {
@@ -262,17 +349,19 @@ async function deleteRouter(id) {
 }
 
 async function testConnection(routerId) {
-  const resultDiv = document.getElementById("switch-result");
-  resultDiv.textContent = "Подключение...";
-  resultDiv.className = "result";
+  const resultEl = document.getElementById(`test-result-${routerId}`);
+  if (!resultEl) return;
   
+  resultEl.textContent = "Подключение...";
+  resultEl.className = "test-result";
+
   try {
     const output = await invoke("test_connection", { routerId });
-    resultDiv.textContent = output || "Подключение успешно!";
-    resultDiv.classList.add("success");
+    resultEl.textContent = "✓ Подключение успешно";
+    resultEl.className = "test-result success";
   } catch (e) {
-    resultDiv.textContent = `Ошибка: ${e}`;
-    resultDiv.classList.add("error");
+    resultEl.textContent = `✗ Ошибка: ${e}`;
+    resultEl.className = "test-result error";
   }
 }
 
@@ -280,24 +369,26 @@ async function testConnection(routerId) {
 function openDeviceModal(deviceId = null) {
   const modal = document.getElementById("device-modal");
   const title = document.getElementById("device-modal-title");
-  
+
   editingDeviceId = deviceId;
-  
+
   if (deviceId) {
     const device = appData.devices.find((d) => d.id === deviceId);
     title.textContent = "Редактировать устройство";
     document.getElementById("device-name").value = device.name;
+    document.getElementById("device-category").value = device.category || 'phone';
     document.getElementById("device-mac").value = device.mac;
     document.getElementById("device-router-select").value = device.router_id;
   } else {
     title.textContent = "Добавить устройство";
     document.getElementById("device-name").value = "";
+    document.getElementById("device-category").value = 'phone';
     document.getElementById("device-mac").value = "";
     if (appData.routers.length > 0) {
       document.getElementById("device-router-select").value = appData.routers[0].id;
     }
   }
-  
+
   modal.classList.add("active");
 }
 
@@ -308,24 +399,25 @@ function closeDeviceModal() {
 
 async function saveDevice() {
   const name = document.getElementById("device-name").value.trim();
+  const category = document.getElementById("device-category").value;
   const mac = document.getElementById("device-mac").value.trim();
   const router_id = document.getElementById("device-router-select").value;
-  
+
   if (!name || !mac || !router_id) {
     alert("Заполните все поля");
     return;
   }
-  
+
   if (editingDeviceId) {
     await invoke("update_device", {
-      device: { id: editingDeviceId, name, mac, router_id },
+      device: { id: editingDeviceId, name, category, mac, router_id },
     });
   } else {
     await invoke("add_device", {
-      device: { id: Date.now().toString(), name, mac, router_id },
+      device: { id: Date.now().toString(), name, category, mac, router_id },
     });
   }
-  
+
   await loadData();
   renderAll();
   closeDeviceModal();
@@ -345,12 +437,23 @@ function editDevice(id) {
 // === Переключение политики ===
 async function switchPolicy() {
   const routerId = document.getElementById("switch-router-select").value;
-  const deviceMac = document.getElementById("switch-device-select").value;
+  const grid = document.getElementById("switch-device-grid");
+  const deviceMac = grid.dataset.selectedMac || '';
   const policyName = document.getElementById("switch-policy-select").value;
   const resultDiv = document.getElementById("switch-result");
 
-  if (!routerId || !deviceMac || !policyName) {
-    alert("Выберите роутер, устройство и политику");
+  console.log("switchPolicy:", { routerId, deviceMac, policyName });
+  
+  if (!routerId) {
+    alert("Выберите роутер");
+    return;
+  }
+  if (!deviceMac) {
+    alert("Выберите устройство (кликните по карточке)");
+    return;
+  }
+  if (!policyName || policyName === "") {
+    alert("Выберите политику");
     return;
   }
 
@@ -444,6 +547,7 @@ window.editDevice = editDevice;
 window.deleteDevice = deleteDevice;
 window.toggleAccordion = toggleAccordion;
 window.toggleTheme = toggleTheme;
+window.selectDevice = selectDevice;
 
 // Аккордеоны
 function toggleAccordion(accordionId) {

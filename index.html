@@ -28,7 +28,7 @@
         </div>
         <div class="form-group">
           <label>Устройство:</label>
-          <select id="switch-device-select"></select>
+          <div class="device-grid" id="switch-device-grid"></div>
         </div>
         <div class="form-group">
           <label>Политика:</label>
@@ -116,6 +116,15 @@
         <div class="form-group">
           <label>Название:</label>
           <input type="text" id="device-name" placeholder="Телефон" />
+        </div>
+        <div class="form-group">
+          <label>Категория:</label>
+          <select id="device-category">
+            <option value="phone">📱 Телефон</option>
+            <option value="desktop">💻 Настольный ПК</option>
+            <option value="laptop">💻 Ноутбук</option>
+            <option value="tablet">📟 Планшет</option>
+          </select>
         </div>
         <div class="form-group">
           <label>MAC адрес:</label>

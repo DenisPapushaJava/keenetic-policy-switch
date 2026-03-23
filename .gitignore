@@ -5,11 +5,6 @@ node_modules/
 # Rust
 target/
 **/target/
-Cargo.lock.lock
-
-# Tauri
-src-tauri/target/
-src-tauri/Cargo.lock.lock
 
 # Build outputs
 dist/
@@ -34,6 +29,10 @@ yarn-error.log*
 .env
 .env.local
 .env.*.local
+
+# Encryption key
+key.bin
+**/key.bin
 
 # Temporary files
 *.tmp
