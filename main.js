@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 // === Состояние ===
 let appData = { routers: [], devices: [], policies: [] };
+let devicePolicies = {}; // { [mac]: { policy: string|null, loading: boolean } }
 let editingRouterId = null;
 let editingDeviceId = null;
 let loadPoliciesTimeout = null;
@@ -34,8 +35,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   applySavedTheme();
-  await loadData();
   setupEventListeners();
+  
+  // Загружаем данные и затем рендерим
+  await loadData();
   renderAll();
 });
 
@@ -72,10 +75,18 @@ function toggleTheme() {
 async function loadData() {
   try {
     appData = await invoke("load_data");
+    
+    // Загружаем сохранённые политики устройств
+    const savedPolicies = await invoke("get_saved_device_policies");
+    devicePolicies = {};
+    savedPolicies.forEach(dp => {
+      devicePolicies[dp.mac.toLowerCase()] = { policy: dp.policy, loading: false };
+    });
   } catch (e) {
     console.error("Ошибка загрузки данных:", e);
     // Не прерываем работу, используем пустые данные
-    appData = { routers: [], devices: [], policies: [] };
+    appData = { routers: [], devices: [], policies: [], device_policies: [] };
+    devicePolicies = {};
   }
 }
 
@@ -236,13 +247,17 @@ function renderDeviceGrid() {
       const router = appData.routers.find((r) => r.id === device.router_id);
       const icon = getDeviceIcon(device);
       const isSelected = device.mac === selectedMac;
-      
+      const macLower = device.mac.toLowerCase();
+      const policyState = devicePolicies[macLower] || { policy: null, loading: false };
+      const policyBadge = renderPolicyBadge(policyState);
+
       return `
         <div class="device-card ${isSelected ? 'selected' : ''}" data-mac="${device.mac}" onclick="selectDevice('${device.mac}')">
           <div class="device-icon">${icon}</div>
           <div class="device-name">${escapeHtml(device.name)}</div>
           <div class="device-mac">${device.mac}</div>
           ${router ? `<div class="device-router">${escapeHtml(router.name)}</div>` : ''}
+          ${policyBadge}
         </div>
       `;
     })
@@ -253,6 +268,19 @@ function selectDevice(mac) {
   const grid = document.getElementById("switch-device-grid");
   grid.dataset.selectedMac = mac;
   renderDeviceGrid();
+}
+
+// Рендеринг бейджа политики для устройства
+function renderPolicyBadge(policyState) {
+  if (policyState.loading) {
+    return '<div class="policy-badge loading">⏳</div>';
+  }
+  
+  if (policyState.policy) {
+    return `<div class="policy-badge active" title="Политика: ${escapeHtml(policyState.policy)}">✓ ${escapeHtml(policyState.policy)}</div>`;
+  }
+  
+  return '<div class="policy-badge" title="Политика не назначена">—</div>';
 }
 
 // === Переключение политик ===
@@ -266,6 +294,7 @@ async function loadPoliciesForRouter(routerId) {
 
   loadPoliciesTimeout = setTimeout(async () => {
     try {
+      // Загружаем политики
       const policies = await invoke("fetch_policies", { routerId });
       appData.policies = policies;
       renderPolicyChips();
@@ -510,6 +539,12 @@ async function switchPolicy() {
     const output = await invoke("switch_policy", { routerId, deviceMac, policyName });
     resultDiv.innerHTML = formatResult(output) || "Политика успешно переключена!";
     resultDiv.classList.add("success");
+    
+    // Обновляем состояние политики устройства и сохраняем
+    const macLower = deviceMac.toLowerCase();
+    devicePolicies[macLower] = { policy: policyName, loading: false };
+    await invoke("save_device_policy", { deviceMac: macLower, policy: policyName });
+    renderDeviceGrid();
   } catch (e) {
     resultDiv.textContent = `Ошибка: ${e}`;
     resultDiv.classList.add("error");

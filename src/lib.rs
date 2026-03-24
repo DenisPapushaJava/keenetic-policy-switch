@@ -42,11 +42,19 @@ pub struct Policy {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicePolicy {
+    pub mac: String,
+    pub policy: Option<String>,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AppData {
     pub routers: Vec<Router>,
     pub devices: Vec<Device>,
     pub policies: Vec<Policy>,
+    #[serde(default)]
+    pub device_policies: Vec<DevicePolicy>, // Сохранённые политики устройств
 }
 
 // === Хранилище состояния ===
@@ -172,6 +180,42 @@ fn get_policies_from_output(output: &str) -> Vec<Policy> {
     }
 
     policies
+}
+
+/// Парсинг вывода команды "show ip hotspot host" для получения политик устройств
+fn get_device_policies_from_output(output: &str) -> Vec<DevicePolicy> {
+    let mut device_policies = Vec::new();
+
+    // Формат вывода Keenetic:
+    // (I) Hotspot host: 192.168.31.105, MAC = aa:bb:cc:dd:ee:ff, policy = "SomePolicy"
+    for line in output.lines() {
+        if line.contains("Hotspot host") && line.contains("policy =") {
+            let mac_start = line.find("MAC = ");
+            let policy_start = line.find("policy =");
+
+            if let (Some(mac_pos), Some(policy_pos)) = (mac_start, policy_start) {
+                // Извлекаем MAC
+                let mac_part = &line[mac_pos + 6..];
+                let mac_end = mac_part.find(',').unwrap_or(mac_part.len());
+                let mac = mac_part[..mac_end].trim().to_string();
+
+                // Извлекаем политику
+                let policy_part = &line[policy_pos + 9..];
+                let policy = policy_part
+                    .trim()
+                    .trim_matches('"')
+                    .trim()
+                    .to_string();
+
+                device_policies.push(DevicePolicy {
+                    mac,
+                    policy: if policy.is_empty() { None } else { Some(policy) },
+                });
+            }
+        }
+    }
+
+    device_policies
 }
 
 // === Команды Tauri ===
@@ -400,7 +444,7 @@ fn get_router_password(router_id: String, state: State<AppState>) -> Result<Stri
         .find(|r| r.id == router_id)
         .ok_or("Роутер не найден")?
         .clone();
-    
+
     let key = state.encryption_key.lock()
         .map_err(|e| format!("Ошибка блокировки: {}", e))?
         .ok_or("Ключ шифрования не инициализирован")?;
@@ -409,15 +453,74 @@ fn get_router_password(router_id: String, state: State<AppState>) -> Result<Stri
     get_router_password_decrypted(&router, &key)
 }
 
+/// Получить текущую политику для конкретного устройства
+#[tauri::command]
+fn get_device_policy(
+    router_id: String,
+    device_mac: String,
+    state: State<AppState>,
+) -> Result<Option<String>, String> {
+    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    let router = data
+        .routers
+        .iter()
+        .find(|r| r.id == router_id)
+        .ok_or("Роутер не найден")?
+        .clone();
+
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    drop(data);
+
+    let password = get_router_password_decrypted(&router, &key)?;
+    let session = connect_ssh(&router, &password)?;
+    let output = execute_command(&session, "show ip hotspot host")?;
+
+    let device_policies = get_device_policies_from_output(&output);
+    let policy = device_policies
+        .into_iter()
+        .find(|dp| dp.mac.to_lowercase() == device_mac.to_lowercase())
+        .and_then(|dp| dp.policy);
+
+    Ok(policy)
+}
+
+/// Получить политики для всех устройств роутера
+#[tauri::command]
+fn get_all_device_policies(
+    router_id: String,
+    state: State<AppState>,
+) -> Result<Vec<DevicePolicy>, String> {
+    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    let router = data
+        .routers
+        .iter()
+        .find(|r| r.id == router_id)
+        .ok_or("Роутер не найден")?
+        .clone();
+
+    let key = state.encryption_key.lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
+    drop(data);
+
+    let password = get_router_password_decrypted(&router, &key)?;
+    let session = connect_ssh(&router, &password)?;
+    let output = execute_command(&session, "show ip hotspot host")?;
+
+    Ok(get_device_policies_from_output(&output))
+}
+
 /// Обновить пароль роутера (если расшифровка не удалась)
 #[tauri::command]
 fn update_router_password(router_id: String, password: String, state: State<AppState>) -> Result<(), String> {
     let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    
+
     let key = state.encryption_key.lock()
         .map_err(|e| format!("Ошибка блокировки: {}", e))?
         .ok_or("Ключ шифрования не инициализирован")?;
-    
+
     if let Some(pos) = data.routers.iter().position(|r| r.id == router_id) {
         let encrypted_password = encrypt_password(&key, &password)?;
         data.routers[pos].password = encrypted_password;
@@ -427,6 +530,39 @@ fn update_router_password(router_id: String, password: String, state: State<AppS
 
     save_data_inner(&state, data_clone)?;
     Ok(())
+}
+
+/// Сохранить политику для устройства
+#[tauri::command]
+fn save_device_policy(
+    device_mac: String,
+    policy: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    
+    // Ищем существующую запись
+    if let Some(pos) = data.device_policies.iter().position(|dp| dp.mac.to_lowercase() == device_mac.to_lowercase()) {
+        data.device_policies[pos].policy = policy;
+    } else {
+        // Добавляем новую
+        data.device_policies.push(DevicePolicy {
+            mac: device_mac,
+            policy,
+        });
+    }
+    
+    let data_clone = data.clone();
+    drop(data);
+    save_data_inner(&state, data_clone)?;
+    Ok(())
+}
+
+/// Получить все сохранённые политики устройств
+#[tauri::command]
+fn get_saved_device_policies(state: State<AppState>) -> Result<Vec<DevicePolicy>, String> {
+    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
+    Ok(data.device_policies.clone())
 }
 
 // === Инициализация ===
@@ -584,6 +720,10 @@ pub fn run() {
             switch_policy,
             get_router_password,
             update_router_password,
+            get_device_policy,
+            get_all_device_policies,
+            save_device_policy,
+            get_saved_device_policies,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

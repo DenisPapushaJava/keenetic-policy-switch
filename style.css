@@ -558,6 +558,45 @@ body {
   font-weight: 500;
 }
 
+/* Policy Badge на карточке устройства */
+.policy-badge {
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  transition: all 0.2s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.policy-badge.active {
+  background: linear-gradient(135deg, var(--success) 0%, rgba(76, 175, 80, 0.7) 100%);
+  color: white;
+  border-color: var(--success);
+}
+
+.policy-badge.loading {
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border-color: var(--border);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+
 /* Test result */
 .test-result {
   font-size: 0.75rem;
