@@ -45,6 +45,7 @@ body {
   background: var(--bg-primary);
   color: var(--text-primary);
   min-height: 100vh;
+  padding-top: 40px;
 }
 
 /* Custom Titlebar */
@@ -58,6 +59,11 @@ body {
   border-bottom: 1px solid var(--border);
   user-select: none;
   -webkit-app-region: drag;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
 }
 
 .titlebar-title {
@@ -120,7 +126,7 @@ body {
 .container {
   padding: 16px;
   padding-bottom: 70px;
-  padding-top: 8px;
+  padding-top: 56px;
   max-width: 560px;
   margin: 0 auto;
 }
