@@ -10,19 +10,21 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "title": "Keenetic Policy Witch",
-        "width": 600,
-        "height": 700,
+        "width": 640,
+        "height": 720,
+        "minWidth": 480,
+        "minHeight": 620,
         "resizable": true,
         "fullscreen": false,
         "center": true,
         "visible": false,
         "decorations": false,
         "transparent": false,
-        "devtools": true
+        "devtools": false
       }
     ]
   },

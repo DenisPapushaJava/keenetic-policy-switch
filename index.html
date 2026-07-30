@@ -2,154 +2,239 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="/style.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="stylesheet" href="/style.css" />
     <title>Keenetic Policy Witch</title>
     <script type="module" src="/main.js" defer></script>
   </head>
   <body>
-    <div class="container">
-      <!-- Кастомный заголовок окна -->
-      <div class="custom-titlebar">
-        <div class="titlebar-title" id="titlebar-drag-region">
-          <span>Keenetic Policy Witch</span>
-        </div>
-        <div class="titlebar-controls">
-          <button class="titlebar-btn" id="titlebar-minimize" title="Свернуть">−</button>
-          <button class="titlebar-btn titlebar-close" id="titlebar-close" title="Закрыть">✕</button>
+    <div class="custom-titlebar">
+      <div class="titlebar-title" id="titlebar-drag-region">
+        <span class="brand-mark" aria-hidden="true">K</span>
+        <span>Keenetic Policy Witch</span>
+      </div>
+      <div class="titlebar-controls">
+        <button class="titlebar-tool-btn" id="theme-switch" type="button" aria-label="Включить светлую тему" aria-pressed="false" title="Переключить тему">
+          <span id="theme-glyph" aria-hidden="true">☾</span>
+        </button>
+        <div class="window-controls" aria-label="Управление окном">
+          <button class="titlebar-btn" id="titlebar-minimize" type="button" aria-label="Свернуть окно" title="Свернуть">
+            <span class="caption-icon minimize-icon" aria-hidden="true"></span>
+          </button>
+          <button class="titlebar-btn" id="titlebar-maximize" type="button" aria-label="Развернуть окно" title="Развернуть">
+            <span class="caption-icon maximize-icon" id="maximize-icon" aria-hidden="true"></span>
+          </button>
+          <button class="titlebar-btn titlebar-close" id="titlebar-close" type="button" aria-label="Закрыть окно в трей" title="Закрыть в трей и освободить память">
+            <span class="caption-icon close-icon" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
+    </div>
 
-      <!-- Переключатель темы -->
-      <div class="theme-toggle">
-        <div class="theme-switch" id="theme-switch" onclick="toggleTheme()">
-          <span class="theme-icon moon">🌙</span>
-          <span class="theme-icon sun">☀️</span>
-        </div>
-      </div>
-
-      <!-- Главная: Переключение политик -->
-      <div class="tab-content active" id="switch-tab">
-        <div class="header">
-          <h2>Переключить политику</h2>
-        </div>
-        <div class="form-group">
-          <label>Роутер:</label>
-          <select id="switch-router-select"></select>
-        </div>
-        <div class="form-group">
-          <label>Устройство:</label>
-          <div class="device-grid" id="switch-device-grid"></div>
-        </div>
-        <div class="form-group">
-          <label>Политика:</label>
-          <div class="policy-chips" id="switch-policy-chips"></div>
-        </div>
-        <button class="btn btn-primary btn-full" id="switch-btn">Переключить</button>
-        <div class="result" id="switch-result"></div>
-      </div>
-
-      <!-- Настройки -->
-      <div class="tab-content" id="settings-tab">
-        <div class="header">
-          <h2>Настройки</h2>
-        </div>
-
-        <!-- Аккордеон: Роутеры -->
-        <div class="accordion">
-          <div class="accordion-header" onclick="toggleAccordion('routers-accordion')">
-            <span>Роутеры</span>
-            <span class="accordion-icon" id="routers-accordion-icon">▼</span>
+    <main class="app-shell">
+      <section class="tab-content active" id="switch-tab" aria-labelledby="switch-heading">
+        <header class="compact-page-header">
+          <div>
+            <h1 id="switch-heading">Политики маршрутизации</h1>
+            <p class="page-description">Быстрое переключение маршрута устройства</p>
           </div>
+          <div class="connection-indicator" id="connection-indicator" title="Локальное управление через SSH">
+            <span class="status-dot"></span>
+            <span>Локально</span>
+          </div>
+        </header>
+
+        <div class="switch-workspace">
+          <div class="router-toolbar">
+            <div class="router-field">
+              <label for="switch-router-select">
+                <span class="toolbar-icon" aria-hidden="true">◉</span>
+                Роутер
+              </label>
+              <select id="switch-router-select"></select>
+            </div>
+            <button class="icon-btn refresh-btn" id="refresh-policies-btn" type="button" title="Обновить политики" aria-label="Обновить политики">↻</button>
+          </div>
+
+          <div class="selection-workspace">
+            <section class="selection-pane devices-pane" aria-labelledby="devices-label">
+              <div class="pane-header">
+                <div>
+                  <span class="pane-kicker">Устройства</span>
+                  <h2 id="devices-label">Выберите клиент</h2>
+                </div>
+                <span class="pane-count" id="devices-count"></span>
+              </div>
+              <div class="device-grid compact-list" id="switch-device-grid" role="group" aria-labelledby="devices-label"></div>
+            </section>
+
+            <section class="selection-pane policies-pane" aria-labelledby="policies-label">
+              <div class="pane-header">
+                <div>
+                  <span class="pane-kicker">Маршруты</span>
+                  <h2 id="policies-label">Выберите политику</h2>
+                </div>
+                <span class="pane-count" id="policies-count"></span>
+              </div>
+              <div class="policy-chips compact-list" id="switch-policy-chips" role="group" aria-labelledby="policies-label"></div>
+            </section>
+          </div>
+
+          <div class="action-dock">
+            <div class="action-context">
+              <div class="selection-summary" id="selection-summary">
+                <span class="summary-icon" aria-hidden="true">⇄</span>
+                <div>
+                  <strong id="summary-title">Выберите устройство и политику</strong>
+                  <span id="summary-meta">Роутер уже выбран</span>
+                </div>
+              </div>
+              <div class="result" id="switch-result" role="status" aria-live="polite" hidden></div>
+            </div>
+            <button class="btn btn-primary switch-action" id="switch-btn" type="button" disabled>
+              <span>Применить</span>
+              <kbd>Ctrl ↵</kbd>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-content" id="settings-tab" aria-labelledby="settings-heading">
+        <header class="page-header">
+          <div>
+            <p class="eyebrow">Конфигурация</p>
+            <h1 id="settings-heading">Настройки</h1>
+            <p class="page-description">Управляйте роутерами и устройствами, доступными для переключения.</p>
+          </div>
+        </header>
+
+        <div class="accordion">
+          <button class="accordion-header" type="button" data-accordion="routers-accordion" aria-expanded="true">
+            <span class="accordion-title">
+              <span class="accordion-symbol" aria-hidden="true">R</span>
+              <span>Роутеры <small id="routers-count"></small></span>
+            </span>
+            <span class="accordion-icon" id="routers-accordion-icon" aria-hidden="true">⌄</span>
+          </button>
           <div class="accordion-content active" id="routers-accordion">
-            <div class="header">
-              <span></span>
-              <button class="btn btn-primary btn-small" id="add-router-btn">+</button>
+            <div class="section-toolbar">
+              <p>SSH-подключения к Keenetic</p>
+              <button class="btn btn-primary btn-small" id="add-router-btn" type="button">
+                <span aria-hidden="true">+</span> Добавить
+              </button>
             </div>
             <div class="list" id="routers-list"></div>
           </div>
         </div>
 
-        <!-- Аккордеон: Устройства -->
         <div class="accordion">
-          <div class="accordion-header" onclick="toggleAccordion('devices-accordion')">
-            <span>Устройства</span>
-            <span class="accordion-icon" id="devices-accordion-icon">▼</span>
-          </div>
+          <button class="accordion-header" type="button" data-accordion="devices-accordion" aria-expanded="true">
+            <span class="accordion-title">
+              <span class="accordion-symbol" aria-hidden="true">D</span>
+              <span>Устройства <small id="settings-devices-count"></small></span>
+            </span>
+            <span class="accordion-icon" id="devices-accordion-icon" aria-hidden="true">⌄</span>
+          </button>
           <div class="accordion-content active" id="devices-accordion">
-            <div class="header">
-              <span></span>
-              <button class="btn btn-primary btn-small" id="add-device-btn">+</button>
+            <div class="section-toolbar">
+              <p>Клиенты, для которых меняется маршрут</p>
+              <button class="btn btn-primary btn-small" id="add-device-btn" type="button">
+                <span aria-hidden="true">+</span> Добавить
+              </button>
             </div>
             <div class="list" id="devices-list"></div>
           </div>
         </div>
-      </div>
+      </section>
+    </main>
 
-      <!-- Навигация -->
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="switch-tab">🔄 Подключения</button>
-        <button class="tab-btn" data-tab="settings-tab">⚙️ Настройки</button>
-      </div>
-    </div>
+    <nav class="tabs" aria-label="Основная навигация">
+      <button class="tab-btn active" type="button" data-tab="switch-tab" aria-current="page">
+        <span class="tab-icon" aria-hidden="true">⇄</span>
+        <span>Подключения</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="settings-tab">
+        <span class="tab-icon" aria-hidden="true">⚙</span>
+        <span>Настройки</span>
+      </button>
+    </nav>
 
-    <!-- Модальное окно: Роутер -->
-    <div class="modal" id="router-modal">
+    <div class="modal" id="router-modal" role="dialog" aria-modal="true" aria-labelledby="router-modal-title">
       <div class="modal-content">
-        <h3 id="router-modal-title">Добавить роутер</h3>
-        <div class="form-group">
-          <label>Название:</label>
-          <input type="text" id="router-name" placeholder="Домашний" />
+        <div class="modal-heading">
+          <div>
+            <p class="eyebrow">SSH-подключение</p>
+            <h2 id="router-modal-title">Добавить роутер</h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" data-close-modal="router-modal" aria-label="Закрыть">×</button>
         </div>
         <div class="form-group">
-          <label>IP адрес:</label>
-          <input type="text" id="router-ip" placeholder="192.168.31.53" />
+          <label for="router-name">Название</label>
+          <input type="text" id="router-name" placeholder="Домашний Keenetic" autocomplete="off" />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="router-ip">IP-адрес</label>
+            <input type="text" id="router-ip" placeholder="192.168.1.1" inputmode="decimal" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="router-login">Логин</label>
+            <input type="text" id="router-login" placeholder="admin" autocomplete="username" />
+          </div>
         </div>
         <div class="form-group">
-          <label>Логин:</label>
-          <input type="text" id="router-login" placeholder="admin" />
+          <label for="router-password">Пароль</label>
+          <input type="password" id="router-password" autocomplete="current-password" />
         </div>
-        <div class="form-group">
-          <label>Пароль:</label>
-          <input type="password" id="router-password" />
-        </div>
+        <div class="modal-error" id="router-form-error" role="alert" hidden></div>
         <div class="modal-actions">
-          <button class="btn btn-secondary" id="router-cancel-btn">Отмена</button>
-          <button class="btn btn-primary" id="router-save-btn">Сохранить</button>
+          <button class="btn btn-secondary" id="router-cancel-btn" type="button">Отмена</button>
+          <button class="btn btn-primary" id="router-save-btn" type="button">Сохранить</button>
         </div>
       </div>
     </div>
 
-    <!-- Модальное окно: Устройство -->
-    <div class="modal" id="device-modal">
+    <div class="modal" id="device-modal" role="dialog" aria-modal="true" aria-labelledby="device-modal-title">
       <div class="modal-content">
-        <h3 id="device-modal-title">Добавить устройство</h3>
-        <div class="form-group">
-          <label>Название:</label>
-          <input type="text" id="device-name" placeholder="Телефон" />
+        <div class="modal-heading">
+          <div>
+            <p class="eyebrow">Клиент сети</p>
+            <h2 id="device-modal-title">Добавить устройство</h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" data-close-modal="device-modal" aria-label="Закрыть">×</button>
         </div>
         <div class="form-group">
-          <label>Категория:</label>
-          <select id="device-category">
-            <option value="phone">📱 Телефон</option>
-            <option value="desktop">💻 Настольный ПК</option>
-            <option value="laptop">💻 Ноутбук</option>
-            <option value="tablet">📟 Планшет</option>
-          </select>
+          <label for="device-name">Название</label>
+          <input type="text" id="device-name" placeholder="Рабочий ноутбук" autocomplete="off" />
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="device-category">Категория</label>
+            <select id="device-category">
+              <option value="phone">Телефон</option>
+              <option value="desktop">Настольный ПК</option>
+              <option value="laptop">Ноутбук</option>
+              <option value="tablet">Планшет</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="device-router-select">Роутер</label>
+            <select id="device-router-select"></select>
+          </div>
         </div>
         <div class="form-group">
-          <label>MAC адрес:</label>
-          <input type="text" id="device-mac" placeholder="a8:a1:59:08:01:2e" />
+          <label for="device-mac">MAC-адрес</label>
+          <input type="text" id="device-mac" placeholder="A8:A1:59:08:01:2E" autocomplete="off" />
         </div>
-        <div class="form-group">
-          <label>Роутер:</label>
-          <select id="device-router-select"></select>
-        </div>
+        <div class="modal-error" id="device-form-error" role="alert" hidden></div>
         <div class="modal-actions">
-          <button class="btn btn-secondary" id="device-cancel-btn">Отмена</button>
-          <button class="btn btn-primary" id="device-save-btn">Сохранить</button>
+          <button class="btn btn-secondary" id="device-cancel-btn" type="button">Отмена</button>
+          <button class="btn btn-primary" id="device-save-btn" type="button">Сохранить</button>
         </div>
       </div>
     </div>
+
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
   </body>
 </html>

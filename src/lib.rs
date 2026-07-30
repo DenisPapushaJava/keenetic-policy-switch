@@ -1,18 +1,19 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng},
+    aead::{rand_core::RngCore, Aead, KeyInit, OsRng},
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
 use std::io::Read;
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{TrayIconBuilder, TrayIconEvent},
-    Manager, State,
+    webview::{PageLoadEvent, WebviewWindowBuilder},
+    Emitter, Manager, State,
 };
 use std::{fs, path::PathBuf};
 
@@ -42,19 +43,19 @@ pub struct Policy {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DevicePolicy {
-    pub mac: String,
-    pub policy: Option<String>,
-}
-
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AppData {
     pub routers: Vec<Router>,
     pub devices: Vec<Device>,
     pub policies: Vec<Policy>,
     #[serde(default)]
-    pub device_policies: Vec<DevicePolicy>, // Сохранённые политики устройств
+    pub device_policies: Vec<SavedDevicePolicy>, // Сохранённые политики устройств
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedDevicePolicy {
+    pub mac: String,
+    pub policy: Option<String>,
 }
 
 // === Хранилище состояния ===
@@ -121,10 +122,41 @@ fn decrypt_password(key: &[u8; 32], encrypted: &str) -> Result<String, String> {
 // === SSH функции ===
 
 fn connect_ssh(router: &Router, password: &str) -> Result<Session, String> {
-    let tcp = TcpStream::connect(format!("{}:22", router.ip))
-        .map_err(|e| format!("Не удалось подключиться к {}: {}", router.ip, e))?;
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+    const IO_TIMEOUT: Duration = Duration::from_secs(20);
+
+    let addresses = format!("{}:22", router.ip)
+        .to_socket_addrs()
+        .map_err(|e| format!("Не удалось определить адрес {}: {}", router.ip, e))?;
+    let mut last_error = None;
+    let mut tcp = None;
+
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    let tcp = tcp.ok_or_else(|| {
+        format!(
+            "Не удалось подключиться к {}: {}",
+            router.ip,
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "адрес не найден".to_string())
+        )
+    })?;
+    tcp.set_read_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("Не удалось настроить таймаут чтения: {}", e))?;
+    tcp.set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(|e| format!("Не удалось настроить таймаут записи: {}", e))?;
 
     let mut session = Session::new().map_err(|e| format!("Ошибка SSH сессии: {}", e))?;
+    session.set_timeout(IO_TIMEOUT.as_millis() as u32);
     session.set_tcp_stream(tcp);
     session.handshake().map_err(|e| format!("Ошибка handshake: {}", e))?;
 
@@ -180,42 +212,6 @@ fn get_policies_from_output(output: &str) -> Vec<Policy> {
     }
 
     policies
-}
-
-/// Парсинг вывода команды "show ip hotspot host" для получения политик устройств
-fn get_device_policies_from_output(output: &str) -> Vec<DevicePolicy> {
-    let mut device_policies = Vec::new();
-
-    // Формат вывода Keenetic:
-    // (I) Hotspot host: 192.168.31.105, MAC = aa:bb:cc:dd:ee:ff, policy = "SomePolicy"
-    for line in output.lines() {
-        if line.contains("Hotspot host") && line.contains("policy =") {
-            let mac_start = line.find("MAC = ");
-            let policy_start = line.find("policy =");
-
-            if let (Some(mac_pos), Some(policy_pos)) = (mac_start, policy_start) {
-                // Извлекаем MAC
-                let mac_part = &line[mac_pos + 6..];
-                let mac_end = mac_part.find(',').unwrap_or(mac_part.len());
-                let mac = mac_part[..mac_end].trim().to_string();
-
-                // Извлекаем политику
-                let policy_part = &line[policy_pos + 9..];
-                let policy = policy_part
-                    .trim()
-                    .trim_matches('"')
-                    .trim()
-                    .to_string();
-
-                device_policies.push(DevicePolicy {
-                    mac,
-                    policy: if policy.is_empty() { None } else { Some(policy) },
-                });
-            }
-        }
-    }
-
-    device_policies
 }
 
 // === Команды Tauri ===
@@ -362,76 +358,72 @@ fn get_router_password_decrypted(router: &Router, key: &[u8; 32]) -> Result<Stri
     decrypt_password(key, &router.password)
 }
 
-#[tauri::command]
-fn test_connection(router_id: String, state: State<AppState>) -> Result<String, String> {
+fn get_router_and_key(router_id: &str, state: &AppState) -> Result<(Router, [u8; 32]), String> {
     let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
     let router = data
         .routers
         .iter()
-        .find(|r| r.id == router_id)
+        .find(|router| router.id == router_id)
         .ok_or("Роутер не найден")?
         .clone();
-    
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
     drop(data);
 
-    let password = get_router_password_decrypted(&router, &key)?;
-    let session = connect_ssh(&router, &password)?;
-    let output = execute_command(&session, "show ip policy")?;
+    let key = state
+        .encryption_key
+        .lock()
+        .map_err(|e| format!("Ошибка блокировки: {}", e))?
+        .ok_or("Ключ шифрования не инициализирован")?;
 
-    Ok(output)
+    Ok((router, key))
 }
 
 #[tauri::command]
-fn fetch_policies(router_id: String, state: State<AppState>) -> Result<Vec<Policy>, String> {
-    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    let router = data
-        .routers
-        .iter()
-        .find(|r| r.id == router_id)
-        .ok_or("Роутер не найден")?
-        .clone();
-    
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
-    drop(data);
+async fn test_connection(router_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let (router, key) = get_router_and_key(&router_id, &state)?;
 
-    let password = get_router_password_decrypted(&router, &key)?;
-    let session = connect_ssh(&router, &password)?;
-    let output = execute_command(&session, "show ip policy")?;
-
-    Ok(get_policies_from_output(&output))
+    tauri::async_runtime::spawn_blocking(move || {
+        let password = get_router_password_decrypted(&router, &key)?;
+        let session = connect_ssh(&router, &password)?;
+        execute_command(&session, "show ip policy")
+    })
+    .await
+    .map_err(|e| format!("Ошибка фоновой задачи: {}", e))?
 }
 
 #[tauri::command]
-fn switch_policy(
+async fn fetch_policies(
+    router_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<Policy>, String> {
+    let (router, key) = get_router_and_key(&router_id, &state)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let password = get_router_password_decrypted(&router, &key)?;
+        let session = connect_ssh(&router, &password)?;
+        let output = execute_command(&session, "show ip policy")?;
+        Ok(get_policies_from_output(&output))
+    })
+    .await
+    .map_err(|e| format!("Ошибка фоновой задачи: {}", e))?
+}
+
+#[tauri::command]
+async fn switch_policy(
     router_id: String,
     device_mac: String,
     policy_name: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    let router = data
-        .routers
-        .iter()
-        .find(|r| r.id == router_id)
-        .ok_or("Роутер не найден")?
-        .clone();
-    
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
-    drop(data);
+    let (router, key) = get_router_and_key(&router_id, &state)?;
 
-    let password = get_router_password_decrypted(&router, &key)?;
-    let session = connect_ssh(&router, &password)?;
-    let command = format!("ip hotspot host {} policy {}", device_mac, policy_name);
-    let output = execute_command(&session, &command)?;
-
-    Ok(output)
+    tauri::async_runtime::spawn_blocking(move || {
+        let password = get_router_password_decrypted(&router, &key)?;
+        let session = connect_ssh(&router, &password)?;
+        let command = format!("ip hotspot host {} policy {}", device_mac, policy_name);
+        execute_command(&session, &command)
+    })
+    .await
+    .map_err(|e| format!("Ошибка фоновой задачи: {}", e))?
 }
 
 /// Получить пароль для роутера (для редактирования)
@@ -453,85 +445,6 @@ fn get_router_password(router_id: String, state: State<AppState>) -> Result<Stri
     get_router_password_decrypted(&router, &key)
 }
 
-/// Получить текущую политику для конкретного устройства
-#[tauri::command]
-fn get_device_policy(
-    router_id: String,
-    device_mac: String,
-    state: State<AppState>,
-) -> Result<Option<String>, String> {
-    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    let router = data
-        .routers
-        .iter()
-        .find(|r| r.id == router_id)
-        .ok_or("Роутер не найден")?
-        .clone();
-
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
-    drop(data);
-
-    let password = get_router_password_decrypted(&router, &key)?;
-    let session = connect_ssh(&router, &password)?;
-    let output = execute_command(&session, "show ip hotspot host")?;
-
-    let device_policies = get_device_policies_from_output(&output);
-    let policy = device_policies
-        .into_iter()
-        .find(|dp| dp.mac.to_lowercase() == device_mac.to_lowercase())
-        .and_then(|dp| dp.policy);
-
-    Ok(policy)
-}
-
-/// Получить политики для всех устройств роутера
-#[tauri::command]
-fn get_all_device_policies(
-    router_id: String,
-    state: State<AppState>,
-) -> Result<Vec<DevicePolicy>, String> {
-    let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-    let router = data
-        .routers
-        .iter()
-        .find(|r| r.id == router_id)
-        .ok_or("Роутер не найден")?
-        .clone();
-
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
-    drop(data);
-
-    let password = get_router_password_decrypted(&router, &key)?;
-    let session = connect_ssh(&router, &password)?;
-    let output = execute_command(&session, "show ip hotspot host")?;
-
-    Ok(get_device_policies_from_output(&output))
-}
-
-/// Обновить пароль роутера (если расшифровка не удалась)
-#[tauri::command]
-fn update_router_password(router_id: String, password: String, state: State<AppState>) -> Result<(), String> {
-    let mut data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
-
-    let key = state.encryption_key.lock()
-        .map_err(|e| format!("Ошибка блокировки: {}", e))?
-        .ok_or("Ключ шифрования не инициализирован")?;
-
-    if let Some(pos) = data.routers.iter().position(|r| r.id == router_id) {
-        let encrypted_password = encrypt_password(&key, &password)?;
-        data.routers[pos].password = encrypted_password;
-    }
-    let data_clone = data.clone();
-    drop(data);
-
-    save_data_inner(&state, data_clone)?;
-    Ok(())
-}
-
 /// Сохранить политику для устройства
 #[tauri::command]
 fn save_device_policy(
@@ -546,7 +459,7 @@ fn save_device_policy(
         data.device_policies[pos].policy = policy;
     } else {
         // Добавляем новую
-        data.device_policies.push(DevicePolicy {
+        data.device_policies.push(SavedDevicePolicy {
             mac: device_mac,
             policy,
         });
@@ -560,7 +473,7 @@ fn save_device_policy(
 
 /// Получить все сохранённые политики устройств
 #[tauri::command]
-fn get_saved_device_policies(state: State<AppState>) -> Result<Vec<DevicePolicy>, String> {
+fn get_saved_device_policies(state: State<AppState>) -> Result<Vec<SavedDevicePolicy>, String> {
     let data = state.data.lock().map_err(|e| format!("Ошибка блокировки: {}", e))?;
     Ok(data.device_policies.clone())
 }
@@ -607,22 +520,25 @@ fn load_or_create_encryption_key() -> [u8; 32] {
 
 fn migrate_old_passwords(data: &mut AppData, key: &[u8; 32]) -> bool {
     let mut migrated = false;
-    
+
     for router in &mut data.routers {
         // Если пароль не зашифрован (не base64 или короткий), шифруем его
         if !router.password.is_empty() {
             // Проверяем, не зашифрован ли уже пароль (base64 строка с нужной длиной)
-            let decoded = STANDARD.decode(&router.password);
-            if decoded.is_err() || decoded.unwrap().len() < 25 {
-                // Пароль не зашифрован, шифруем
-                if let Ok(encrypted) = encrypt_password(key, &router.password) {
-                    router.password = encrypted;
-                    migrated = true;
+            if let Ok(decoded) = STANDARD.decode(&router.password) {
+                if decoded.len() >= 25 {
+                    // Пароль уже зашифрован
+                    continue;
                 }
+            }
+            // Пароль не зашифрован, шифруем
+            if let Ok(encrypted) = encrypt_password(key, &router.password) {
+                router.password = encrypted;
+                migrated = true;
             }
         }
     }
-    
+
     migrated
 }
 
@@ -646,6 +562,49 @@ fn load_or_create_data(config_path: &PathBuf, key: &[u8; 32]) -> AppData {
     data
 }
 
+fn show_or_create_main_window(app: &tauri::AppHandle, tab_id: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit("navigate-tab", tab_id);
+        return;
+    }
+
+    let app_handle = app.clone();
+    let target_tab = tab_id.to_string();
+
+    // WebView2 может заблокировать event-handler при создании окна на Windows,
+    // поэтому восстанавливаем выгруженное окно в отдельном потоке.
+    std::thread::spawn(move || {
+        let Some(config) = app_handle
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == "main")
+            .cloned()
+        else {
+            return;
+        };
+
+        let tab_on_load = target_tab.clone();
+        let Ok(builder) = WebviewWindowBuilder::from_config(&app_handle, &config) else {
+            return;
+        };
+
+        let _ = builder
+            .visible(true)
+            .on_page_load(move |window, payload| {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    let _ = window.emit("navigate-tab", tab_on_load.clone());
+                    let _ = window.set_focus();
+                }
+            })
+            .build();
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let config_path = get_config_file_path();
@@ -654,8 +613,7 @@ pub fn run() {
     let encryption_key = load_or_create_encryption_key();
     let data = load_or_create_data(&config_path, &encryption_key);
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
+    let app = tauri::Builder::default()
         .manage(AppState {
             data: Mutex::new(data),
             config_path,
@@ -664,36 +622,52 @@ pub fn run() {
         .setup(|app| {
             let icon = app.default_window_icon().unwrap().clone();
 
-            let quit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
-            let show = MenuItem::with_id(app, "show", "Показать", true, None::<&str>)?;
+            let connections =
+                MenuItem::with_id(app, "connections", "Открыть подключения", true, None::<&str>)?;
+            let settings =
+                MenuItem::with_id(app, "settings", "Открыть настройки", true, None::<&str>)?;
+            let hide =
+                MenuItem::with_id(app, "hide", "Выгрузить окно в трей", true, None::<&str>)?;
+            let quit =
+                MenuItem::with_id(app, "quit", "Выйти из приложения", true, None::<&str>)?;
 
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&connections, &settings, &hide, &quit])?;
 
             let _tray = TrayIconBuilder::new()
                 .icon(icon)
-                .tooltip("Keenetic Policy Witch")
+                .tooltip("Keenetic Policy Witch — управление политиками")
                 .menu(&menu)
                 .on_menu_event(|app, event| {
                     match event.id.as_ref() {
                         "quit" => {
                             app.exit(0);
                         }
-                        "show" => {
+                        "connections" | "settings" => {
+                            let tab_id = if event.id.as_ref() == "settings" {
+                                "settings-tab"
+                            } else {
+                                "switch-tab"
+                            };
+                            show_or_create_main_window(app, tab_id);
+                        }
+                        "hide" => {
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                                let _ = window.destroy();
                             }
                         }
                         _ => {}
                     }
                 })
+                .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
+                    if let TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
                         let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
+                        show_or_create_main_window(app, "switch-tab");
                     }
                 })
                 .build(app)?;
@@ -719,12 +693,18 @@ pub fn run() {
             fetch_policies,
             switch_policy,
             get_router_password,
-            update_router_password,
-            get_device_policy,
-            get_all_device_policies,
             save_device_policy,
             get_saved_device_policies,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
 }
